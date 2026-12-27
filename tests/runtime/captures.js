@@ -1,0 +1,27 @@
+// L'image du README : la note créée pour le livre d'essai, qui est inventé (aucun vrai livre n'y figure).
+win.resizeTo(1320, 860);
+// Les bandeaux que Zotero montre à un profil neuf n'ont rien à faire sur l'image.
+// (ni le signal d'erreur de synchronisation : le profil d'essai est coupé du réseau)
+for (let id of ["post-upgrade-container", "sync-reminder-container", "file-renaming-banner-container", "zotero-tb-sync-error"]) {
+  let bandeau = doc.getElementById(id);
+  if (bandeau) bandeau.hidden = true;
+}
+await sleep(500);
+let { item } = await documentAvec("Le Cabinet des mots", ESSAIS.epub);
+item.setCreators([{ creatorType: "author", firstName: "Auteur", lastName: "D'essai" }]);
+item.setField("date", "2026");
+await item.saveTx();
+let entree = await entreeDuMenu([item]);
+await choisir(entree);
+let [note] = Zotero.Items.get(item.getNotes());
+// La note à côté de la liste, assez large pour que le tableau se lise.
+let volet = doc.getElementById("zotero-item-pane");
+volet.setAttribute("width", "820");
+volet.style.width = "820px";
+await win.ZoteroPane.selectItems([note.id]);
+await until(() => doc.querySelector("#zotero-note-editor, note-editor")?.getCurrentInstance?.()?._iframeWindow?.document?.querySelector("table"), 15000).catch(() => {});
+await sleep(1500);
+for (let fenetre of fenetresDeProgression()) fenetre.close();
+await shot("note");
+check("l'image note.png est écrite", await IOUtils.exists(PathUtils.join(CAPTURES, "note.png")));
+return results;
