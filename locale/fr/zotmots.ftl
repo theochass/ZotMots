@@ -18,6 +18,7 @@ zotmots-fini-avec-avertissements = Des remarques sur le fichier figurent en têt
 
 zotmots-erreur = { $titre } : { $message }
 zotmots-erreur-fichier-absent = le fichier n'est pas sur cet ordinateur.
+zotmots-erreur-fichier-trop-gros = le fichier est trop volumineux pour être analysé (plus de { $taille } Mo).
 zotmots-erreur-lecture-seule = cette bibliothèque ne peut pas être modifiée.
 zotmots-erreur-pdf = le texte de ce PDF n'a pas pu être lu.
 zotmots-erreur-imprevue = l'analyse a échoué. Le détail est dans Aide > Rapporter les erreurs.

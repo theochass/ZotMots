@@ -7,13 +7,19 @@
 Les lexiques réduits du dossier donnees/ sont mis dans le paquet : ils doivent avoir été
 fabriqués avant, par scripts/donnees.py. Seule la bibliothèque standard de Python sert ici.
 """
+# Le paquet est l'archive que Zotero installe. Ce script écrit trois fichiers dans dist/ : le
+# paquet, son empreinte, et updates.json, que Zotero lit pour proposer les nouvelles versions.
+# tests/runtime/run.py le lance avant chaque série de contrôles.
 import hashlib
 import json
 from pathlib import Path
 import sys
 import zipfile
 
+# Le dossier du dépôt.
 RACINE = Path(__file__).resolve().parents[1]
+# Ce qui entre dans le paquet, fichier par fichier : rien d'autre n'y est mis. Un fichier ajouté
+# à l'extension doit donc l'être ici aussi.
 FICHIERS = (
     "LICENCES-DONNEES.md",
     "LICENSE",
@@ -41,6 +47,7 @@ FICHIERS = (
     "prefs.js",
     "zotmots.js",
 )
+# Les lexiques réduits, absents de Git.
 DONNEES = (
     "donnees/bases.mrt",
     "donnees/entites.json",
@@ -51,9 +58,12 @@ DONNEES = (
     "donnees/lexique.tsv",
     "donnees/sources.json",
 )
+# La page où les paquets sont publiés ; le manifeste doit y renvoyer pour les mises à jour.
 PUBLICATIONS = "https://github.com/theochass/ZotMots/releases"
 
 
+# Ajoute un fichier au paquet, sous ce nom. La date et les droits sont fixes : le paquet ne
+# dépend ni du jour ni de l'ordinateur où il est fabriqué.
 def ajouter(archive, chemin, nom):
     entree = zipfile.ZipInfo(nom, (2026, 12, 27, 0, 0, 0))
     entree.compress_type = zipfile.ZIP_DEFLATED
@@ -61,12 +71,15 @@ def ajouter(archive, chemin, nom):
     archive.writestr(entree, chemin.read_bytes())
 
 
+# Fabrique le paquet et ce qui l'accompagne. S'arrête si un fichier manque, ou si le manifeste
+# n'a pas ce que Zotero demande pour installer l'extension et la mettre à jour.
 def fabriquer():
     manquants = [nom for nom in FICHIERS + DONNEES if not (RACINE / nom).is_file()]
     if manquants:
         sys.exit("Fichiers absents : %s.\nLes lexiques se fabriquent avec scripts/donnees.py." % ", ".join(manquants))
     manifeste = json.loads((RACINE / "manifest.json").read_text(encoding="utf-8"))
     zotero = manifeste["applications"]["zotero"]
+    # L'identifiant, l'adresse des mises à jour et les versions de Zotero admises doivent y être.
     for cle in ("id", "update_url", "strict_min_version", "strict_max_version"):
         assert zotero.get(cle), f"Champ absent du manifeste : {cle}"
     assert zotero["update_url"] == f"{PUBLICATIONS}/latest/download/updates.json", "Adresse de mise à jour inattendue"
@@ -74,10 +87,12 @@ def fabriquer():
     sortie = RACINE / "dist"
     sortie.mkdir(exist_ok=True)
     paquet = sortie / f"ZotMots-{version}.xpi"
+    # Les fichiers sont rangés par nom : l'ordre dans l'archive est toujours le même.
     noms = sorted(FICHIERS + DONNEES)
     with zipfile.ZipFile(paquet, "w") as archive:
         for nom in noms:
             ajouter(archive, RACINE / nom, nom)
+    # Relecture : l'archive est intacte, et contient la liste voulue, rien de plus.
     with zipfile.ZipFile(paquet) as archive:
         assert archive.testzip() is None
         assert archive.namelist() == noms

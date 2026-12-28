@@ -3,8 +3,13 @@
 // asynchrone qui finit par « return results; ». Donnés par le lanceur : Zotero, win (la fenêtre
 // principale), ROOT (le dossier temporaire), XPI, VERSION, PLUGIN_ID, ESSAIS (les livres
 // inventés, par nom), LIVRES (de vrais livres, par nom de fichier, s'il y en a) et CAPTURES.
+// run.py place ce fichier devant chaque contrôle de checks/ et évalue le tout dans Zotero, sur un
+// profil jetable. Plusieurs aides s'appuient sur l'intérieur de Zotero (identifiants d'éléments,
+// classes de style, fenêtres) : ce sont elles qu'il faut revoir quand Zotero change.
+// Le document de la fenêtre principale, et les résultats du contrôle : [libellé, réussi, détail].
 const doc = win.document;
 const results = [];
+// Note un résultat ; « detail » n'est gardé que pour un échec.
 const check = (label, passed, detail) => {
   let text = "";
   if (!passed) {
@@ -13,12 +18,16 @@ const check = (label, passed, detail) => {
   }
   results.push([label, !!passed, text]);
 };
+// Réussi si les deux valeurs s'écrivent de la même façon en JSON.
 const same = (label, actual, expected) => check(label, JSON.stringify(actual) === JSON.stringify(expected), { actual, expected });
+// Attendre un délai ; attendre qu'une condition devienne vraie, reposée toutes les 25 ms : rend
+// vrai dès qu'elle l'est, et ce qu'elle vaut à la fin du délai sinon.
 const sleep = ms => new Promise(resolve => win.setTimeout(resolve, ms));
 const until = async (test, ms = 5000) => {
   for (let end = Date.now() + ms; Date.now() < end; await sleep(25)) if (await test()) return true;
   return !!(await test());
 };
+// La bibliothèque personnelle du profil d'essai.
 const userLibrary = Zotero.Libraries.userLibraryID;
 // L'extension, une fois installée.
 const zotmots = () => Zotero.ZotMots;
@@ -31,6 +40,7 @@ const zotmots = () => Zotero.ZotMots;
 // port qu'un autre Zotero, ouvert sur le même ordinateur, occupe.
 // Elles sont lues dans la console elle-même, d'après l'heure de leur consignation, et non dans
 // Zotero.getErrors() : cette liste ne garde que les 25 dernières erreurs.
+// Le message de Zotero pour une requête qui n'a pas pu partir, dans la langue du profil.
 const offline = Zotero.getString("sync.error.checkConnection");
 const errors = () => {
   let last = Zotero.__zotmotsSeen || 0, newest = last, found = [];
@@ -124,6 +134,7 @@ const empreinte = async path => {
 };
 
 // ---- Le menu des documents ----
+// Le menu contextuel des documents, que Zotero désigne par cet identifiant.
 const menuDesDocuments = () => doc.getElementById("zotero-itemmenu");
 // Ferme le menu s'il est ouvert, et laisse Zotero défaire ce qu'il y avait accroché.
 const fermerLeMenu = async () => {
@@ -161,6 +172,8 @@ const choisir = async entree => {
   await fermerLeMenu();
 };
 // Les lignes affichées dans les fenêtres de progression, et tout leur texte.
+// Zotero ouvre ses fenêtres de progression sous le type « alert:alert », et donne cette classe
+// de style au texte de chaque ligne.
 const fenetresDeProgression = () => [...Services.wm.getEnumerator("alert:alert")];
 const progression = () => fenetresDeProgression()
   .flatMap(fenetre => [...fenetre.document.querySelectorAll(".zotero-progress-item-label")].map(ligne => String(ligne.textContent)));
@@ -169,6 +182,8 @@ const texteDesProgressions = () => fenetresDeProgression().map(fenetre => String
 const nombreDElements = () => Zotero.DB.valueQueryAsync("SELECT COUNT(*) FROM items");
 
 // ---- Les images ----
+// Écrit l'image de la fenêtre principale dans le dossier des captures, sous ce nom, au double de
+// sa taille ; ne fait rien sans l'option --captures.
 const shot = async name => {
   if (!CAPTURES) return;
   await sleep(250);

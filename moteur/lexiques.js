@@ -7,8 +7,14 @@
  * - Hunspell français : dire si un mot est attesté.
  *
  * Ce fichier suit pas à pas « lexiques.py » de l'outil Python : mêmes noms,
- * mêmes règles, pour donner les mêmes réponses. */
+ * mêmes règles, pour donner les mêmes réponses.
+ *
+ * Les fichiers sont fabriqués par scripts/donnees.py et lus par tables.js. Tout le reste du
+ * moteur interroge l'objet Lexiques : le découpage, le score, le classement, la formation des
+ * mots, l'analyse et le lecteur de PDF. */
 var MotsLexiques = (function () {
+  // Sous Node (les tests), les autres fichiers du moteur se chargent avec require ; dans le fil de
+  // travail, ce sont des globales que importScripts a déjà posées.
   const Tables = typeof require === "function" && typeof module !== "undefined" ? require("./tables.js") : MotsTables;
 
   // Langues où l'on cherche un mot inconnu du français : celles des citations les plus
@@ -27,8 +33,17 @@ var MotsLexiques = (function () {
   const V_VOYELLE = /v(?![aeiouy])/;
   // Pronoms sujets qui suivent le verbe dans une inversion.
   const PRONOMS_SUJETS = new Set(["je", "tu", "il", "elle", "on", "nous", "vous", "ils", "elles", "ce"]);
+  /* Longueur, en unités de code, au-delà de laquelle une suite de lettres n'est cherchée dans aucun
+   * lexique : la réponse est « inconnu ». La plus longue forme de Lexique a 25 lettres
+   * (« anticonstitutionnellement »), la plus longue entrée de Hunspell moins de 40 : avec 100, la
+   * marge est large, et les tests vérifient qu'elle tient sur les données livrées. Sans cette borne,
+   * une « lettre » de dix mille caractères (il s'en trouve dans des livres mal faits) serait mise en
+   * minuscules, cherchée et gardée en mémoire des milliers de fois. */
+  const LONGUEUR_MAXIMALE_D_UN_MOT = 100;
 
   // Rang de chaque langue dans les octets de la table « langues ».
+  // Premier octet : un bit par lexique étranger de simplemma qui connaît le mot. Deuxième octet :
+  // un bit par langue où wordfreq donne une fréquence au mot, « RANG_WORDFREQ » étant le rang du bit.
   const BIT_SIMPLEMMA = { la: 1, it: 2, en: 4, es: 8, de: 16 };
   const RANG_WORDFREQ = { fr: 0, en: 1, it: 2, es: 3, de: 4 };
   // wordfreq détache une élision d'une ou deux lettres devant une voyelle ou un h (« d'abord »).
@@ -44,6 +59,7 @@ var MotsLexiques = (function () {
     return sansLigatures(mot).toLowerCase().replace(/’/g, "'");
   }
 
+  // Le mot sans ses accents ni sa cédille : « pèlerin » donne « pelerin », « façon » donne « facon ».
   function sansAccents(mot) {
     return mot.normalize("NFD").replace(/\p{Mn}/gu, "");
   }
@@ -62,6 +78,8 @@ var MotsLexiques = (function () {
     return combinaisons.map(parties => parties.join("-")).filter(ecriture => ecriture !== compose);
   }
 
+  // Tout en minuscules, puis tout en capitales, avec au moins une lettre qui a une casse
+  // (str.islower et str.isupper de Python).
   function estMinuscule(mot) {
     return mot === mot.toLowerCase() && mot !== mot.toUpperCase();
   }
@@ -91,6 +109,7 @@ var MotsLexiques = (function () {
     return [mot];
   }
 
+  // Les quatre ressources réunies, et les questions que l'analyse leur pose.
   class Lexiques {
     /* « donnees » : le texte de lexique.tsv, et les octets de hunspell.mrt, lemmes.mrt et langues.mrt. */
     constructor(donnees) {
@@ -98,15 +117,29 @@ var MotsLexiques = (function () {
       this.hunspell = new Tables.Table(donnees.hunspell);
       this.simplemma = new Tables.Table(donnees.lemmes);
       this.langues = new Tables.Table(donnees.langues);
+      // Pour les règles qui fabriquent des mots à essayer : au-delà, aucun ne peut être attesté.
+      this.longueurMaximale = LONGUEUR_MAXIMALE_D_UN_MOT;
+      // Les réponses déjà données, par question : un livre repose des milliers de fois les mêmes.
+      // Elles sont gardées jusqu'à l'appel de « oublier ».
       this._memoire = {
         zipf: new Map(), hunspell: new Map(), atteste: new Map(), lemme: new Map(), etrangeres: new Map(),
         affixe: new Map(), connu: new Map(),
       };
+      // Les formes de Lexique rangées par leur écriture sans accents ; construit à la première demande.
       this._indexSansAccents = null;
+    }
+
+    /* Oublie les réponses gardées. Le fil de travail l'appelle après chaque livre : les mots d'un
+     * livre servent peu au suivant, et sans cela la mémoire grandirait de livre en livre tout au long
+     * d'une suite d'extractions. Les réponses elles-mêmes n'en dépendent pas. */
+    oublier() {
+      for (let memoire of Object.values(this._memoire)) memoire.clear();
     }
 
     // ---- Lexique 3.83 ----
 
+    /* Lit lexique.tsv, écrit par scripts/donnees.py : la section des lemmes, une ligne vide, puis la
+     * section des formes. Les colonnes sont séparées par des tabulations. */
     _lireLexique(texte) {
       // Lemme -> [fréquence dans les livres, fréquence dans les sous-titres de films].
       this.lemmes = new Map();
@@ -125,8 +158,9 @@ var MotsLexiques = (function () {
       }
     }
 
+    // Lexique connaît-il cette forme ? (Non, sans chercher, pour une suite de lettres démesurée.)
     dansLexique(mot) {
-      return this.formes.has(cle(mot));
+      return mot.length <= LONGUEUR_MAXIMALE_D_UN_MOT && this.formes.has(cle(mot));
     }
 
     /* « est-ce », « dit-il » : un verbe suivi de son pronom sujet. Lexique en liste
@@ -149,6 +183,9 @@ var MotsLexiques = (function () {
       return entree ? entree[0] : null;
     }
 
+    /* La fréquence d'un lemme sur l'échelle Zipf ; 0 s'il est inconnu. « colonne » : 0 pour les
+     * livres, 1 pour les films. Lexique compte les occurrences par million de mots, l'échelle Zipf
+     * est le logarithme du nombre par milliard : d'où le « + 3 ». */
     _frequence(lemme, colonne) {
       let entier = cle(lemme);
       let frequences = this.lemmes.get(entier);
@@ -213,6 +250,7 @@ var MotsLexiques = (function () {
       let reponse = false;
       let longueur = [...fragment].length;
       if (longueur >= 3 && longueur <= 5 && !this.estAtteste(fragment)) {
+        // Seuls comptent les lemmes plus longs que le fragment d'au moins trois lettres.
         let fins = 0, debuts = 0;
         for (let lemme of this.lemmes.keys()) {
           if ([...lemme].length < longueur + 3) continue;
@@ -230,6 +268,8 @@ var MotsLexiques = (function () {
       let parties = mot.toLowerCase().split("-");
       if (parties.length < 2) return false;
       let dernier = parties[parties.length - 1];
+      // Un ordinal perd « -ième » et retrouve son cardinal : « deuxième » → « deux », « cinquième » →
+      // « cinq », « neuvième » → « neuf », « quatrième » → « quatre », « unième » → « un ».
       if (dernier.endsWith("ième")) {
         dernier = dernier.slice(0, -4);
         let irreguliers = { un: "un", cinqu: "cinq", neuv: "neuf" };
@@ -265,6 +305,8 @@ var MotsLexiques = (function () {
       let repere = langue + ":" + mot;
       let connue = memoire.get(repere);
       if (connue !== undefined) return connue;
+      // La même préparation que wordfreq : forme normalisée, minuscules, puis découpage en jetons,
+      // les élisions (« l' », « qu' ») étant détachées du mot qui les suit.
       let texte = mot.normalize("NFKC").toLowerCase().replace(/ß/g, "ss").replace(/ſ/g, "s");
       let jetons = [];
       for (let morceau of texte.split(/[^\p{L}\p{N}_'’‘]+/u)) {
@@ -280,6 +322,8 @@ var MotsLexiques = (function () {
       if (jetons.length === 1) {
         reponse = this._centizipf(jetons[0], langue) / 100;
       }
+      // Plusieurs jetons : wordfreq combine leurs fréquences comme s'ils étaient indépendants (l'inverse
+      // de la somme des inverses). Un seul jeton inconnu, et le tout est inconnu.
       else if (jetons.length > 1) {
         let inverse = 0;
         for (let jeton of jetons) {
@@ -341,7 +385,9 @@ var MotsLexiques = (function () {
     // ---- Ce que les lexiques disent ensemble ----
 
     // Mot commun attesté : présent dans Lexique, ou accepté en minuscules par Hunspell.
+    // Une suite de lettres démesurée ne l'est pas : elle n'est ni cherchée ni gardée en mémoire.
     estAtteste(mot) {
+      if (mot.length > LONGUEUR_MAXIMALE_D_UN_MOT) return false;
       let memoire = this._memoire.atteste;
       let connue = memoire.get(mot);
       if (connue !== undefined) return connue;
@@ -389,6 +435,7 @@ var MotsLexiques = (function () {
       return reponse;
     }
 
+    // Le travail de lemmatiser, sans la mémoire ; le mot est déjà en minuscules.
     _lemmatiser(minuscules) {
       let lemme = this.lemmeLexique(minuscules);
       if (minuscules.includes("-")) {
@@ -398,6 +445,7 @@ var MotsLexiques = (function () {
         if (candidats.length) {
           let meilleur = null, meilleureNote = null;
           for (let candidat of candidats) {
+            // À fréquence égale, le lemme de la forme elle-même passe avant celui d'un singulier.
             let note = [Math.max(this.zipfLivres(candidat), this.zipfFilms(candidat)), candidat === lemme ? 1 : 0];
             if (meilleureNote === null || note[0] > meilleureNote[0] || (note[0] === meilleureNote[0] && note[1] > meilleureNote[1])) {
               meilleur = candidat;
@@ -413,6 +461,7 @@ var MotsLexiques = (function () {
         let propose = this.simplemma.relatif(minuscules);
         if (propose !== null) return propose;
       }
+      // Dernier recours : le mot du dictionnaire Hunspell dont cette forme est fléchie.
       let radical = this.radicalHunspell(minuscules);
       if (radical && radical.toLowerCase() !== minuscules) return radical.toLowerCase();
       return minuscules;
@@ -432,6 +481,7 @@ var MotsLexiques = (function () {
         let frequence = langue === "la" || minuscules.includes("-") ? 0 : this.zipf(minuscules, langue);
         let connu = this._connu(minuscules, langue);
         if (!connu && langue === "la" && V_VOYELLE.test(minuscules)) connu = this._connu(minuscules.replace(/v/g, "u"), "la");
+        // Un mot connu du seul lexique reçoit la fréquence minimale : il pèse autant qu'un mot peu courant.
         if (connu || frequence >= FREQUENCE_MINIMALE_ETRANGERE) langues[langue] = Math.max(frequence, FREQUENCE_MINIMALE_ETRANGERE);
       }
       memoire.set(mot, langues);
@@ -439,7 +489,8 @@ var MotsLexiques = (function () {
     }
   }
 
-  return { Lexiques, LANGUES_ETRANGERES, cle, sansLigatures, sansAccents, singuliers, ecrituresHunspell };
+  return { Lexiques, LANGUES_ETRANGERES, LONGUEUR_MAXIMALE_D_UN_MOT, cle, sansLigatures, sansAccents, singuliers, ecrituresHunspell };
 })();
 
+// Sous Node (les tests), le fichier se charge avec require ; dans le fil de travail, la globale suffit.
 if (typeof module !== "undefined") module.exports = MotsLexiques;

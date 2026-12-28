@@ -6,11 +6,16 @@ savoir traiter (mots rares, coquille, citation latine, nom propre, page de créd
 page au milieu d'un paragraphe, mot coupé en fin de ligne, en-tête et numéro de page).
 Seule la bibliothèque standard de Python sert ici.
 """
+# tests/runtime/run.py appelle « fabriquer » avant de lancer Zotero ; les contrôles de checks/
+# comptent sur ce texte, mot pour mot : le changer, c'est changer leurs résultats attendus.
 import os
 import zipfile
 
+# Le titre du livre inventé.
 TITRE = "Le Cabinet des mots"
 
+# Les chapitres de l'ePub : nom du fichier, titre, paragraphes. Les ancres « page_7 » et suivantes
+# sont les repères de page ; certaines tombent au milieu d'un paragraphe.
 CHAPITRES = [
     ("chapitre1.xhtml", "I. LE CABINET", [
         '<a id="page_7"></a>Le vieil archiviste recevait ses visiteurs avec une cautèle de chanoine. Il parlait bas, '
@@ -31,9 +36,13 @@ CHAPITRES = [
     ]),
 ]
 
+# Une page de crédits : l'extension doit la laisser de côté.
 CREDITS = ("© 2026, Éditions d’essai. Achevé d’imprimer sur les presses d’un imprimeur imaginaire. "
            "Toute reproduction par un procédé reprographique est interdite.")
 
+# Les gabarits des fichiers de l'ePub : une page, la description du livre (OPF), sa table (NCX) et
+# le fichier qui dit où est la description. Dans le manifeste, les identifiants des chapitres
+# sont à rebours de l'ordre alphabétique : l'ordre de lecture ne peut venir que du spine.
 PAGE = """<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="fr">
 <head><title>%(titre)s</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
@@ -95,6 +104,7 @@ CONTENEUR = """<?xml version="1.0" encoding="utf-8"?>
 
 def fabriquer_epub(chemin):
     """Un petit ePub : couverture, page de titre, deux chapitres avec repères de page, page de crédits."""
+    # Ajoute un fichier à l'archive, à date fixe ; « mimetype » doit y être stocké sans compression.
     def ecrire(archive, nom, texte, compression=zipfile.ZIP_DEFLATED):
         entree = zipfile.ZipInfo(nom, (2026, 12, 27, 0, 0, 0))
         entree.compress_type = compression
@@ -141,6 +151,7 @@ PAGES_DU_PDF = [
         "villes et les fleuves.",
     ],
 ]
+# Le titre courant, répété en haut de chaque page : l'extension doit le retirer.
 ENTETE_DU_PDF = "Le Cabinet des mots"
 
 
@@ -174,9 +185,12 @@ def fabriquer_pdf(chemin, pages=PAGES_DU_PDF, entete=ENTETE_DU_PDF):
     for rang, lignes in enumerate(pages, start=1):
         contenu = bytearray()
 
+        # Écrit une ligne de texte à cet endroit de la page, dans ce corps.
         def ecrire(texte, x, y, taille):
             contenu.extend(b"BT /F1 %d Tf %d %d Td " % (taille, x, y) + _chaine(texte) + b" Tj ET\n")
 
+        # L'en-tête, puis les lignes : la première d'un paragraphe est en retrait, et une ligne vide
+        # laisse un blanc. Le numéro de page vient en bas.
         if entete:
             ecrire(entete, 240, 800, 9)
         y = 740

@@ -4,13 +4,24 @@
  *
  * Les fiches sont préparées par scripts/donnees.py avec le code de l'outil Python
  * (premier sens, mentions traduites, variantes suivies) ; ce fichier ne fait que les lire.
- * Le texte des définitions vient du Wiktionnaire, sous licence CC BY-SA 4.0 et GFDL. */
+ * Le texte des définitions vient du Wiktionnaire, sous licence CC BY-SA 4.0 et GFDL.
+ *
+ * Tout est lu dans les fichiers du paquet (fiches.mrt et bases.mrt, par tables.js) : le site du
+ * Wiktionnaire n'est jamais interrogé. Son adresse ne sert qu'au lien que la note donne pour
+ * chaque mot. analyse.js y prend les définitions, pdf.js y cherche les mots composés. */
 var MotsWiktionnaire = (function () {
+  // Sous Node (les tests), les autres fichiers du moteur se chargent avec require ; dans le fil de
+  // travail, ce sont des globales que importScripts a déjà posées.
   const Tables = typeof require === "function" && typeof module !== "undefined" ? require("./tables.js") : MotsTables;
 
+  // Début de l'adresse de la page d'un mot, pour le lien de la note.
   const ADRESSE = "https://fr.wiktionary.org/wiki/";
+  // Ce que la note écrit à la place de la définition d'un mot retenu que le Wiktionnaire ignore.
   const NON_TROUVE = "non trouvé";
+  // La catégorie d'une fiche, écrite d'une lettre par scripts/donnees.py ; les noms sont ceux de classement.js.
   const CLASSES = { e: "érudit", r: "rare", s: "spécialisé ou récent" };
+  // Ce qui sépare les fiches d'une même clé, et les champs d'une fiche : deux caractères de
+  // commande, qu'aucun texte ne contient.
   const ENTRE_FICHES = "\x1e", ENTRE_CHAMPS = "\x1f";
 
   /* La clé sous laquelle un mot est rangé : apostrophe droite, « oe » et « ae » pour les
@@ -19,15 +30,24 @@ var MotsWiktionnaire = (function () {
     return mot.replace(/’/g, "'").replace(/œ/g, "oe").replace(/æ/g, "ae").replace(/Œ/g, "Oe").replace(/Æ/g, "Ae");
   }
 
+  // Le Wiktionnaire réduit, ouvert sur ses deux tables.
   class Wiktionnaire {
     // « fiches » et « bases » : les octets de fiches.mrt et de bases.mrt.
     constructor(fiches, bases) {
       this.fiches = new Tables.Table(fiches);
       this.bases = new Tables.Table(bases);
+      // Les fiches déjà lues, par mot, gardées jusqu'à l'appel de « oublier ».
       this._memoire = new Map();
     }
 
-    // La fiche de ce mot tel quel, sans chercher ses formes ; null s'il n'a pas de page.
+    // Oublie les fiches gardées : le fil de travail l'appelle après chaque livre (voir Lexiques.oublier).
+    oublier() {
+      this._memoire.clear();
+    }
+
+    /* La fiche de ce mot tel quel, sans chercher ses formes ; null s'il n'a pas de page.
+     * Une fiche : { mot (le titre de la page), definition, mentions, classe (une catégorie de
+     * classement.js), varianteDe, source (l'adresse de la page) }. Les réponses sont gardées. */
     ficheDuMot(mot) {
       let connue = this._memoire.get(mot);
       if (connue !== undefined) return connue;
@@ -76,4 +96,5 @@ var MotsWiktionnaire = (function () {
   return { Wiktionnaire, ADRESSE, NON_TROUVE, cleDeRecherche };
 })();
 
+// Sous Node (les tests), le fichier se charge avec require ; dans le fil de travail, la globale suffit.
 if (typeof module !== "undefined") module.exports = MotsWiktionnaire;

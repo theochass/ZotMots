@@ -39,9 +39,13 @@ for (let nom of noms) {
   if (!attendu) continue;
   let lues = notes.map(lireNote);
   let lignes = lues.flatMap(note => note.lignes);
-  let cle = ligne => `${ligne.mot} | ${ligne.section} | ${ligne.pages}`;
+  // La note écrit « p. » devant toute page, chiffres romains compris, et « chapitre » devant un chapitre dont
+  // le titre n'est qu'un numéro ; les listes de l'outil Python ne disent pas lequel des deux est un endroit.
+  // La comparaison porte donc sur la suite des endroits, sans ces deux mots ni leur ponctuation.
+  let nu = texte => propre(String(texte).replace(/(^|[;,] )(?:p\. |chapitre )/g, "$1").replace(/ ; /g, ", "));
+  let cle = ligne => `${ligne.mot} | ${ligne.section} | ${nu(ligne.pages)}`;
   let ici = lignes.map(cle);
-  let la = attendu.retenus.map(ligne => `${ligne.lemme} | ${SECTIONS[ligne.categorie]} | ${propre(lieu(ligne.pages))}`);
+  let la = attendu.retenus.map(ligne => `${ligne.lemme} | ${SECTIONS[ligne.categorie]} | ${nu(lieu(ligne.pages))}`);
   let ecartes = lues.flatMap(note => Object.entries(note.sections).filter(([section]) => section.startsWith("Écarté")))
     .flatMap(([, rangees]) => rangees).reduce((somme, cases) => somme + Number(/\((\d+)\)$/.exec(cases[0])[1]), 0);
   if (!estPdf) {

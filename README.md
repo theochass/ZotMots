@@ -14,7 +14,7 @@ L'extension est la suite de l'outil Python « Mots rares », dont elle refait l'
 
 ## Installation
 
-Il faut Zotero 10. L'extension a été essayée avec Zotero 10.0.11 sous macOS.
+Il faut Zotero 10 ou Zotero 11. L'extension a été essayée avec Zotero 10.0.11 et Zotero 11.0 sous macOS.
 
 1. Téléchargez le fichier `ZotMots-0.1.0.xpi` depuis la page [Releases](https://github.com/theochass/ZotMots/releases) du dépôt. Il pèse environ 33 Mo, à cause des lexiques.
 2. Dans Zotero : Outils → Extensions, roue dentée, « Install Plugin From File… », puis choisissez le fichier.
@@ -54,11 +54,13 @@ Dans un tableau :
 - **Le mot** renvoie à sa page du Wiktionnaire. Il est suivi des autres formes rencontrées et du nombre de passages (« sycophante (sycophantes) ×3 »). Les formes d'une même famille font une seule ligne.
 - **La définition** est le premier sens que donne le Wiktionnaire, ou les deux premiers, précédés des mentions en italique (« vieilli », « rhétorique »). Un mot que le Wiktionnaire ignore porte « non trouvé ».
 - **La phrase** est celle du premier passage, limitée à 200 caractères environ, avec le mot en gras.
-- **La page** est celle de l'édition (« p. 211, 249 »). Quand l'ePub n'a pas de repère de page à cet endroit, c'est le titre du chapitre.
+- **La page** est celle de l'édition, comme l'ePub l'écrit (« p. 211, 249 », « p. xii »). Quand l'ePub n'a pas de repère de page à cet endroit, c'est le titre du chapitre, précédé de « chapitre » s'il n'est qu'un numéro (« chapitre 3 »).
 
 Les tableaux n'ont que deux colonnes, larges. L'éditeur de notes de Zotero coupe en effet les mots n'importe où dans les cases d'un tableau : dans une colonne étroite réservée au mot ou à la page, il ne resterait que quelques lettres par ligne.
 
 Un livre très riche en mots rares donne plusieurs notes, numérotées « (1/2) », « (2/2) » : la synchronisation de Zotero refuse les notes trop longues, et l'extension coupe à 180 000 caractères, entre deux lignes. *À rebours*, avec 430 mots retenus, en donne deux.
+
+Aucune note ne dépasse cette longueur, même pour un fichier mal fait. Ce qu'un tel fichier donnerait de démesuré est abrégé, et l'abrègement se voit : un « mot » ou une phrase de plus de 600 caractères finissent par « … », la liste des pages d'un mot s'arrête à 5 000 caractères et compte les endroits qui restent, seules les vingt premières remarques sont reproduites et les suivantes sont comptées. Les mots écartés pour un même motif, quand ils sont très nombreux, se partagent en paragraphes de 30 000 caractères au plus : aucun n'est omis.
 
 ### Catégories
 
@@ -102,7 +104,8 @@ La note rappelle le seuil utilisé.
 
 ### ePub
 
-- Les chapitres sont lus dans l'ordre du livre.
+- Les chapitres sont lus dans l'ordre du livre. Un fichier que cet ordre cite plusieurs fois n'est lu qu'une fois, et la note le signale.
+- Une page qui n'est pas en UTF-8 est lue dans le codage qu'elle déclare ; si elle n'en déclare pas, en Windows-1252.
 - Les pages annexes sont laissées de côté : couverture, page de titre, crédits, « Du même auteur », copyright, table.
 - La page vient des repères de l'édition papier, quand l'ePub en contient. Elle est calculée à l'endroit exact du mot, même si le repère tombe au milieu d'un paragraphe.
 - Les italiques sont lues dans la feuille de style. Elles aident à reconnaître une citation en langue étrangère.
@@ -113,7 +116,7 @@ La note rappelle le seuil utilisé.
 - **La page est le rang de la page dans le fichier**, pas le numéro imprimé. La note le précise.
 - Les en-têtes, pieds de page et numéros de page sont retirés.
 - Zotero recolle sans trait d'union les mots coupés en fin de ligne (« demanda-t-elle » devient « demanda-telle »). L'extension rétablit le trait d'union quand le livre écrit la forme ailleurs, quand le mot composé est dans un dictionnaire, ou pour un verbe suivi d'un pronom.
-- Les pages sans texte sont signalées dans la note. Un PDF sans texte, par exemple un livre numérisé, ne donne pas de note : il doit d'abord passer par une reconnaissance de caractères (OCR). L'extension n'en lance jamais.
+- Les pages sans texte sont signalées dans la note. Si le PDF commence par plus de vingt pages sans texte, elles ne sont pas toutes comptées : la note prévient que les pages indiquées peuvent être décalées. Un PDF sans texte, par exemple un livre numérisé, ne donne pas de note : il doit d'abord passer par une reconnaissance de caractères (OCR). L'extension n'en lance jamais.
 
 ## Fidélité à l'outil Python
 
@@ -129,9 +132,10 @@ Les 4 mots en plus du PDF sont des mots latins isolés (« cataria », « nepeta
 
 ## Limites
 
-- **Zotero 10 seulement.** Le paquet déclare `strict_max_version` à `10.0.*`, d'après la dernière version réellement essayée (10.0.11) : une version majeure suivante de Zotero refusera l'extension tant qu'elle n'aura pas été essayée avec elle.
+- **Zotero 10.0 et 11.0 seulement.** Le paquet déclare `strict_max_version` à `11.0.*`, d'après la dernière version réellement essayée (11.0) : une version suivante de Zotero, la 11.1 comprise, refusera l'extension tant qu'elle n'aura pas été essayée avec elle.
 - **Essayé sous macOS seulement**, dans un Zotero sans fenêtre et sur des profils d'essai. Windows et Linux n'ont pas été essayés, ni la synchronisation des notes créées.
 - **PDF** : sans italiques ni position des lignes, quelques mots étrangers isolés restent dans la liste, et l'ordre des colonnes est celui que rend Zotero. Un mot composé inconnu de tous les dictionnaires et coupé à son trait d'union reste collé. Une page blanche ne se distingue pas d'une page numérisée.
+- **Fichiers démesurés ou mal faits** : un ePub de plus de 500 Mo n'est pas lu. Il est refusé aussi quand l'un de ses fichiers dépasse 50 Mo une fois décompressé, ou quand il en fait lire plus de 200 Mo en tout. Une analyse qui ne donne plus de nouvelles pendant plus de deux minutes est arrêtée. Dans chaque cas, la fenêtre de progression dit pourquoi, et les documents suivants sont traités.
 - **Définitions** : ce sont les premiers sens du Wiktionnaire, pas toujours celui du livre.
 - **« Rare »** mêle de vrais mots rares, des noms d'habitants et de langues (« ouzbek ») et des dérivés réguliers. La catégorie « Érudit » est sûre, pas complète.
 - **Français seulement**, pour les livres comme pour l'interface.
@@ -162,14 +166,16 @@ python3 scripts/build.py                             # écrit dist/ZotMots-0.1.0
 Les tests :
 
 ```sh
-node --test tests/*.test.cjs                         # les tests du moteur
-python3 tests/runtime/run.py                         # 116 contrôles dans Zotero, en français
+node --test tests/*.test.cjs                         # les tests du moteur, sans Zotero
+python3 tests/runtime/run.py                         # 102 contrôles dans Zotero, en français
 python3 tests/runtime/run.py --locale en-US          # les mêmes, Zotero en anglais
 python3 tests/runtime/run.py --livres DOSSIER        # avec vos propres livres, en plus
 ```
 
+- Les tests du moteur tournent sous Node. Ils couvrent aussi le fil de travail et `zotmots.js`, devant un faux Zotero, et les fichiers mal faits ou hostiles, tous inventés et fabriqués en mémoire. Ceux qui ont besoin de `donnees/` sont sautés quand ce dossier manque.
 - Une partie des tests du moteur compare l'extension à l'outil Python, question par question. Les enregistrements de l'outil se font avec `tests/exporter_parite.py`, dans `.parite/`. Ce dossier reste hors de Git, car il contient le texte des livres ; sans lui, ces tests sont sautés.
 - `tests/runtime/run.py` construit le paquet, lance un Zotero sans fenêtre sur un profil jetable, coupé du réseau, y installe l'extension et joue les contrôles de `tests/runtime/checks/`. Il ne touche ni à votre profil ni à votre bibliothèque. Les livres d'essai sont inventés et fabriqués par `tests/runtime/essais.py`.
+- Les contrôles passent dans Zotero 10.0.11 et dans Zotero 11.0, en français et en anglais ; `--zotero PROGRAMME` désigne un autre Zotero que celui qui est installé.
 - `python3 tests/runtime/run.py --captures docs/images` refait l'image de ce README.
 
 ## Licence

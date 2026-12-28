@@ -12,12 +12,20 @@
  *   entrées : longueur commune, longueur du reste, reste, longueur de la valeur, valeur
  *
  * Les longueurs sont des entiers à taille variable (7 bits par octet, le bit
- * de poids fort annonce une suite). */
+ * de poids fort annonce une suite).
+ *
+ * Les lexiques (lexiques.js) et le Wiktionnaire (wiktionnaire.js) lisent leurs données par
+ * ces tables. Les fichiers viennent du paquet de l'extension : leur contenu n'est pas
+ * vérifié au-delà de la signature. */
 var MotsTables = (function () {
+  // Les clés et les valeurs sont en UTF-8.
   const encodeur = new TextEncoder();
   const decodeur = new TextDecoder("utf-8");
 
+  // Une table ouverte sur les octets d'un fichier .mrt.
   class Table {
+    /* « donnees » : les octets du fichier (Uint8Array ou ArrayBuffer). Vérifie la signature
+     * « MRT1 » et lit l'en-tête ; les octets ne sont pas copiés. */
     constructor(donnees) {
       let octets = donnees instanceof Uint8Array ? donnees : new Uint8Array(donnees);
       if (octets.length < 16 || octets[0] !== 0x4d || octets[1] !== 0x52 || octets[2] !== 0x54 || octets[3] !== 0x31) {
@@ -29,13 +37,16 @@ var MotsTables = (function () {
       this.nombre = vue.getUint32(4, true);
       this.tailleDeBloc = vue.getUint32(8, true);
       this.blocs = vue.getUint32(12, true);
+      // Début de la zone des entrées : après l'en-tête et la position de chaque bloc.
       this.zone = 16 + 4 * this.blocs;
-      // Position de lecture, et clé en cours de reconstitution.
+      // Position de lecture, clé en cours de reconstitution, et clé cherchée en UTF-8. Ces
+      // tampons servent à toutes les recherches : une recherche doit finir avant la suivante.
       this.curseur = 0;
       this.cle = new Uint8Array(256);
       this.requete = new Uint8Array(256);
     }
 
+    // Lit l'entier à taille variable placé au curseur, et avance le curseur après lui.
     _entier() {
       let octets = this.octets, valeur = 0, decalage = 0, octet;
       do {
@@ -46,11 +57,13 @@ var MotsTables = (function () {
       return valeur;
     }
 
+    // Position, dans le fichier, de la première entrée d'un bloc.
     _debutDuBloc(bloc) {
       return this.zone + this.vue.getUint32(16 + 4 * bloc, true);
     }
 
-    // Compare la requête à la première clé d'un bloc : négatif si la requête vient avant.
+    // Compare la requête (« longueur » octets de « requete ») à la première clé d'un bloc, octet
+    // par octet : négatif si la requête vient avant, nul si elles sont égales.
     _comparerAuBloc(requete, longueur, bloc) {
       let octets = this.octets;
       this.curseur = this._debutDuBloc(bloc) + 1; // la longueur commune y vaut toujours 0
@@ -68,6 +81,7 @@ var MotsTables = (function () {
     chercher(cle) {
       if (!this.blocs) return null;
       let requete = this.requete;
+      // La clé est convertie en UTF-8 dans le tampon réutilisé ; si elle n'y tient pas, à part.
       let { read, written } = encodeur.encodeInto(cle, requete);
       if (read < cle.length) {
         requete = encodeur.encode(cle);
@@ -75,6 +89,7 @@ var MotsTables = (function () {
       }
       // Dernier bloc dont la première clé ne dépasse pas la requête.
       let bas = 0, haut = this.blocs - 1;
+      // Avant la toute première clé : absente. Sinon, recherche par dichotomie parmi les blocs.
       if (this._comparerAuBloc(requete, written, 0) < 0) return null;
       while (bas < haut) {
         let milieu = (bas + haut + 1) >> 1;
@@ -83,10 +98,13 @@ var MotsTables = (function () {
       }
       let octets = this.octets;
       this.curseur = this._debutDuBloc(bas);
+      // Le bloc trouvé est parcouru entrée par entrée ; le dernier bloc peut être incomplet.
       let fin = bas === this.blocs - 1 ? this.nombre - bas * this.tailleDeBloc : this.tailleDeBloc;
       for (let rang = 0; rang < fin; rang++) {
         let commun = this._entier(), reste = this._entier();
         let taille = commun + reste;
+        // La clé est reconstituée dans le tampon : son début, commun avec la clé précédente, y est
+        // déjà ; seul le reste est copié. Le tampon grandit pour une clé plus longue que lui.
         if (taille > this.cle.length) {
           let plusGrande = new Uint8Array(taille * 2);
           plusGrande.set(this.cle);
@@ -107,6 +125,7 @@ var MotsTables = (function () {
       return null;
     }
 
+    // La table a-t-elle cette clé ?
     contient(cle) {
       return this.chercher(cle) !== null;
     }
@@ -132,7 +151,9 @@ var MotsTables = (function () {
     }
   }
 
+  // « texte » : le texte d'une valeur rendue par chercher.
   return { Table, texte: octets => decodeur.decode(octets) };
 })();
 
+// Sous Node (les tests), le fichier se charge avec require ; dans le fil de travail, la globale suffit.
 if (typeof module !== "undefined") module.exports = MotsTables;

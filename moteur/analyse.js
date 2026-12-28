@@ -8,8 +8,13 @@
  *
  * Un document est { blocs, annexes, avertissements, titre }. Un bloc (paragraphe ou titre) est
  * { texte, titre, chapitre, source, reperes, italiques } : « reperes » liste des [position, page]
- * (à partir de cette position du texte, on est sur cette page), « italiques » des [début, fin]. */
+ * (à partir de cette position du texte, on est sur cette page), « italiques » des [début, fin].
+ *
+ * Le document vient de epub.js ou de pdf.js. Les règles sont dans decoupage.js, score.js,
+ * classement.js et formation.js ; ce fichier les enchaîne. Son résultat est mis en note par note.js. */
 var MotsAnalyse = (function () {
+  // Sous Node (les tests), les autres fichiers du moteur se chargent avec require ; dans le fil de
+  // travail, ce sont des globales que importScripts a déjà posées.
   const charger = typeof require === "function" && typeof module !== "undefined";
   const Outils = charger ? require("./outils.js") : MotsOutils;
   const Decoupage = charger ? require("./decoupage.js") : MotsDecoupage;
@@ -26,13 +31,21 @@ var MotsAnalyse = (function () {
   // Longueur visée pour la phrase citée.
   const LONGUEUR_DE_PHRASE = 200;
 
-  const FIN_DE_PHRASE = new RegExp(`[.!?…]+[»”"’)\\]]*[${Outils.ESPACE}]+`, "g");
+  // Ce qui peut finir une phrase : un ou plusieurs signes de fin, d'éventuels guillemets,
+  // parenthèses ou crochets fermants, puis des espaces. La suite doit le confirmer (voir phrases).
+  const SIGNES_DE_FIN = ".!?…";
+  const UN_SIGNE_DE_FIN = /[.!?…]/g;
+  const FERMANTS_DE_FIN = "»”\"’)]";
+  // Ce qui peut se trouver juste avant le premier mot d'une phrase (guillemets, parenthèse, tiret
+  // de dialogue, espaces), et juste après le dernier mot de la précédente.
   const OUVRANTS = "«“\"‘'([—–-\u00a0\u202f ";
   const FERMANTS = "»”\"’)]\u00a0\u202f ";
   // Ce qui borne un passage à l'intérieur d'une phrase.
   const MURS = [..."()[]«»“”"];
   const UN_MUR = /[()[\]«»“”]/;
   const MURS_OUVRANTS = "([«“", MURS_FERMANTS = ")]»”";
+  // Un mot, pour compter ceux d'une citation ; un caractère dont un mot est fait ; un saut de
+  // ligne avec les espaces qui l'entourent, qui devient une espace dans la phrase citée.
   const MOT = new RegExp(`[${Outils.LETTRE}]+(?:[-’'][${Outils.LETTRE}]+)*`, "gu");
   const LETTRE_DE_MOT = new RegExp(`^[${Outils.LETTRE}]$`, "u");
   const SAUT_DE_LIGNE = new RegExp(`[${Outils.ESPACE}]*\\n[${Outils.ESPACE}]*`, "g");
@@ -48,6 +61,7 @@ var MotsAnalyse = (function () {
   // « Le », « Ce », « De » sont des mots.
   const ROMAIN_ORDINAL = new RegExp(`^(?=[IVX][a-zè]|[MDCLXVI]{2})${CHIFFRES_ROMAINS}(e|er|re|ème)$`);
 
+  // « XIX », « XIXe », « Ier » : un chiffre romain, avec ou sans marque d'ordinal.
   function estChiffreRomain(forme) {
     return ROMAIN.test(forme) || ROMAIN_ORDINAL.test(forme);
   }
@@ -66,38 +80,86 @@ var MotsAnalyse = (function () {
     return bas > 0 ? reperes[bas - 1][1] : null;
   }
 
+  // Le caractère à cette position du bloc est-il en italique ?
   function enItalique(bloc, position) {
     return bloc.italiques.some(([debut, fin]) => debut <= position && position < fin);
   }
 
+  /* La même question, posée pour tous les mots d'un bloc : rend la fonction qui y répond. Les
+   * passages en italique d'un bloc se suivent sans se chevaucher ; quand c'est bien le cas, la
+   * réponse se trouve par dichotomie, et un paragraphe de cent mille mots dont un sur deux est en
+   * italique ne coûte pas dix milliards de comparaisons. Sinon, chaque passage est essayé. */
+  function italiquesDe(bloc) {
+    let italiques = bloc.italiques;
+    for (let rang = 0; rang < italiques.length; rang++) {
+      let [debut, fin] = italiques[rang];
+      if (!(debut <= fin) || (rang > 0 && !(italiques[rang - 1][1] <= debut))) return position => enItalique(bloc, position);
+    }
+    return position => {
+      // Le dernier passage qui commence à cette position ou avant elle.
+      let bas = 0, haut = italiques.length;
+      while (bas < haut) {
+        let milieu = (bas + haut) >> 1;
+        if (italiques[milieu][0] <= position) bas = milieu + 1;
+        else haut = milieu;
+      }
+      return bas > 0 && position < italiques[bas - 1][1];
+    };
+  }
+
   // ---- Phrases et majuscules ----
 
-  // Le mot (suite de lettres) qui termine ce texte, ou une chaîne vide.
-  function dernierMot(texte, fin) {
+  // Le mot (suite de lettres) qui finit à « fin » dans ce texte, sans remonter avant « plancher » ;
+  // une chaîne vide s'il n'y en a pas.
+  function dernierMot(texte, fin, plancher) {
     // Comme « $ » en Python, la fin s'entend aussi juste avant un saut de ligne final.
-    if (fin > 0 && texte[fin - 1] === "\n") fin--;
+    if (fin > plancher && texte[fin - 1] === "\n") fin--;
     let debut = fin;
-    while (debut > 0) {
+    while (debut > plancher) {
       let caractere = caractereAvant(texte, debut);
-      if (!LETTRE_DE_MOT.test(caractere)) break;
+      if (debut - caractere.length < plancher || !LETTRE_DE_MOT.test(caractere)) break;
       debut -= caractere.length;
     }
     return texte.slice(debut, fin);
   }
 
-  // Les phrases d'un bloc, comme intervalles [début, fin].
+  /* Les phrases d'un bloc, comme intervalles [début, fin]. Un bloc sans signe de fin fait une
+   * seule phrase. Les espaces qui suivent une phrase lui appartiennent.
+   *
+   * Une fin de phrase possible : des signes de fin, d'éventuels signes fermants, des espaces. Elle
+   * se cherche pas à pas, de signe de fin en signe de fin, et chaque caractère n'est lu qu'un nombre
+   * borné de fois. L'expression régulière qui dit la même chose (« [.!?…]+[»”"’)\]]*, puis des
+   * espaces ») repartirait de chaque point d'une ligne de points de conduite : pour une table de cent
+   * mille points, dix milliards de pas. */
   function phrases(texte) {
     let bornes = [], debut = 0;
-    for (let finDePhrase of texte.matchAll(FIN_DE_PHRASE)) {
-      let apres = finDePhrase.index + finDePhrase[0].length;
+    for (let position = 0; ;) {
+      UN_SIGNE_DE_FIN.lastIndex = position;
+      let signe = UN_SIGNE_DE_FIN.exec(texte);
+      if (!signe) break;
+      // Les signes de fin, puis les signes fermants, puis les espaces.
+      let finDesSignes = signe.index + 1;
+      while (finDesSignes < texte.length && SIGNES_DE_FIN.includes(texte[finDesSignes])) finDesSignes++;
+      let finDesFermants = finDesSignes;
+      while (finDesFermants < texte.length && FERMANTS_DE_FIN.includes(texte[finDesFermants])) finDesFermants++;
+      let apres = finDesFermants;
+      while (apres < texte.length && estEspace(texte[apres])) apres++;
+      // Sans espace après eux, ces signes ne finissent rien : la recherche reprend après eux.
+      if (apres === finDesFermants) {
+        position = finDesSignes;
+        continue;
+      }
+      position = apres;
       let suite = apres;
       while (suite < texte.length && OUVRANTS.includes(texte[suite])) suite++;
+      // La phrase ne finit que si ce qui suit commence par une majuscule ou un chiffre.
       if (suite < texte.length) {
         let caractere = caractereA(texte, suite);
         if (!(estMajuscule(caractere) || estChiffre(caractere))) continue;
       }
-      if (rogner(finDePhrase[0]) === ".") {
-        let avant = finDePhrase.index > debut ? dernierMot(texte.slice(debut, finDePhrase.index), finDePhrase.index - debut) : "";
+      // Un point seul après une abréviation ou une initiale (« M. », « J. ») ne finit pas la phrase.
+      if (finDesFermants === signe.index + 1 && texte[signe.index] === ".") {
+        let avant = dernierMot(texte, signe.index, debut);
         if (avant && (ABREVIATIONS.has(avant.toLowerCase()) || (longueur(avant) === 1 && estMajuscule(avant)))) continue;
       }
       bornes.push([debut, apres]);
@@ -125,26 +187,38 @@ var MotsAnalyse = (function () {
 
   // ---- Du texte aux occurrences ----
 
-  // Tous les mots du livre, dans l'ordre, et la liste des phrases.
-  function lireLesMots(document, lexiques) {
+  /* Tous les mots du livre, dans l'ordre, et la liste des phrases : rend [occurrences, phrases].
+   *
+   * Une occurrence : { forme (le mot comme il est écrit), cle (en minuscules), bloc (le rang de
+   * son bloc), debut, fin (ses positions dans le bloc), genre (MINUSCULE, MAJUSCULE, DEBUT ou
+   * TITRE), italique, phrase (le rang de sa phrase), rang (le sien, parmi les occurrences) }.
+   * Une phrase : [rang du bloc, début, fin].
+   * Les mots d'une seule lettre et les chiffres romains ne sont pas gardés.
+   * « suivi », s'il est donné, reçoit avant chaque bloc la part des blocs déjà lus, de 0 à 1. */
+  function lireLesMots(document, lexiques, suivi = null) {
     let occurrences = [], listeDesPhrases = [];
     document.blocs.forEach((bloc, rangDuBloc) => {
+      if (suivi) suivi(rangDuBloc / document.blocs.length);
       let texte = bloc.texte;
       let mots = Decoupage.decouper(texte, lexiques).filter(mot => nombreDeLettres(mot.texte) >= 2);
       let capitales = mots.map(mot => toutEnCapitales(mot.texte));
       let blocEnCapitales = toutEnCapitales(texte);
+      let estEnItalique = italiquesDe(bloc);
       let bornes = phrases(texte);
       let rangDePhrase = 0;
       mots.forEach((mot, rang) => {
         while (rangDePhrase < bornes.length - 1 && mot.debut >= bornes[rangDePhrase][1]) rangDePhrase++;
         let forme = mot.texte;
         let enTitre = false;
+        // Un mot en capitales est « en titre » si tout le bloc est en capitales, ou si un mot voisin
+        // l'est aussi : un sigle isolé dans une phrase ne fait pas un titre.
         if (capitales[rang]) {
           let voisinEnCapitales = (rang > 0 && capitales[rang - 1]) || (rang + 1 < mots.length && capitales[rang + 1]);
           enTitre = blocEnCapitales || voisinEnCapitales;
         }
         // Un chiffre romain n'est pas un mot, sauf dans un titre en capitales où il se lit comme un mot.
         if (estChiffreRomain(forme) && !(enTitre && lexiques.estAtteste(forme.toLowerCase()))) return;
+        // Ce que la majuscule du mot apprend : rien en titre ni en début de phrase.
         let genre;
         if (enTitre) genre = TITRE;
         else if (estMajuscule(caractereA(forme, 0))) genre = enDebutDePhrase(texte, mot.debut) ? DEBUT : MAJUSCULE;
@@ -154,7 +228,7 @@ var MotsAnalyse = (function () {
         if (cle.endsWith("’")) cle = cle.slice(0, -1) + "e";
         occurrences.push({
           forme, cle, bloc: rangDuBloc, debut: mot.debut, fin: mot.fin, genre,
-          italique: enItalique(bloc, mot.debut), phrase: listeDesPhrases.length + rangDePhrase, rang: occurrences.length,
+          italique: estEnItalique(mot.debut), phrase: listeDesPhrases.length + rangDePhrase, rang: occurrences.length,
         });
       });
       for (let [debut, fin] of bornes) listeDesPhrases.push([rangDuBloc, debut, fin]);
@@ -167,7 +241,8 @@ var MotsAnalyse = (function () {
    * Les lexiques ne lemmatisent pas les mots qu'ils ignorent : leurs flexions (pluriel, féminin,
    * formes conjuguées) sont réunies ici, pour qu'une famille tienne sur une ligne.
    * « enMinuscules » : les formes que le livre écrit au moins une fois sans majuscule ; seules
-   * celles-là peuvent être des verbes. */
+   * celles-là peuvent être des verbes.
+   * « cles » : les mots du livre, en minuscules. Rend une Map : clé -> lemme. */
   function lemmesDesFormes(cles, lexiques, enMinuscules, wiktionnaire) {
     let lemmes = new Map();
     for (let cle of cles) lemmes.set(cle, lexiques.lemmatiser(cle));
@@ -184,6 +259,8 @@ var MotsAnalyse = (function () {
       let connu = Formation.motConnuFlechi(cle, lexiques) || lexiques.varianteDAccents(cle);
       if (connu) lemmes.set(cle, lexiques.lemmatiser(connu));
     }
+    // Les mots de plus de quatre lettres restés leur propre lemme, et inconnus des lexiques :
+    // les règles qui suivent cherchent à les réunir entre eux.
     let inconnus = [];
     for (let [cle, lemme] of lemmes) {
       if (lemme === cle && longueur(cle) > 4 && !lexiques.estAtteste(cle)) inconnus.push(cle);
@@ -248,7 +325,8 @@ var MotsAnalyse = (function () {
     return lemmes;
   }
 
-  // Lexique écrit « oe » : on rend au lemme la graphie du livre (« œ », « æ »).
+  // Lexique écrit « oe » : on rend au lemme la graphie du livre (« œ », « æ »), d'après la
+  // première forme qui en porte une. « formes » : les formes de la famille.
   function avecLigatures(lemme, formes) {
     for (let forme of formes) {
       if (!forme.includes("œ") && !forme.includes("æ")) continue;
@@ -272,7 +350,8 @@ var MotsAnalyse = (function () {
 
   /* Les mots du passage autour d'une occurrence, avant puis après elle, du plus proche au plus
    * lointain. Le passage ne sort ni de la phrase, ni des guillemets ou des parenthèses ; pour
-   * un mot en italique, il se limite aux mots en italique. */
+   * un mot en italique, il se limite aux mots en italique.
+   * Rend [avant, après] : quatre mots au plus de chaque côté, huit pour un mot en italique. */
   function voisinsDe(occurrence, occurrences, document) {
     let texte = document.blocs[occurrence.bloc].texte;
     let limite = occurrence.italique ? 2 * Classement.VOISINAGE : Classement.VOISINAGE;
@@ -297,6 +376,8 @@ var MotsAnalyse = (function () {
   function citeSeul(occurrence, document) {
     if (occurrence.italique) return true;
     let texte = document.blocs[occurrence.bloc].texte;
+    // Le « mur » le plus proche à gauche du mot, puis à droite : ce doit être un signe ouvrant,
+    // puis un signe fermant.
     let gauche = -1;
     if (occurrence.debut > 0) {
       for (let mur of MURS) gauche = Math.max(gauche, texte.lastIndexOf(mur, occurrence.debut - 1));
@@ -315,7 +396,9 @@ var MotsAnalyse = (function () {
   /* Passage en langue ancienne, ou dans une langue sans lexique ici : autour du mot, plusieurs
    * mots sont inconnus, et parmi eux un petit mot. En français, les petits mots sont tous connus ;
    * une énumération de mots rares (noms de sectes, de doctrines…) n'en contient pas.
-   * Un paragraphe (au-delà de quelques mots) doit lui-même compter une bonne part de mots inconnus. */
+   * Un paragraphe (au-delà de quelques mots) doit lui-même compter une bonne part de mots inconnus.
+   * « estInconnu » : une fonction qui le dit d'une occurrence ; « inconnusParBloc » : pour chaque
+   * bloc, [nombre de mots inconnus, nombre de mots]. */
   function dansUnPassageInconnu(occurrence, occurrences, estInconnu, inconnusParBloc) {
     let [inconnus, mots] = inconnusParBloc.get(occurrence.bloc);
     if (mots > Classement.BLOC_COURT && inconnus < Classement.PART_D_INCONNUS_DU_BLOC * mots) return false;
@@ -331,6 +414,7 @@ var MotsAnalyse = (function () {
     let [rangDuBloc, debut, fin] = listeDesPhrases[occurrence.phrase];
     let texte = document.blocs[rangDuBloc].texte;
     let extrait;
+    // Phrase trop longue : on en garde une fenêtre centrée sur le mot, bordée de points de suspension.
     if (fin - debut > LONGUEUR_DE_PHRASE) {
       let marge = Math.floor(Math.max(0, LONGUEUR_DE_PHRASE - (occurrence.fin - occurrence.debut)) / 2);
       let gauche = Math.max(debut, occurrence.debut - marge), droite = Math.min(fin, occurrence.fin + marge);
@@ -358,18 +442,28 @@ var MotsAnalyse = (function () {
     return extrait.replace(SAUT_DE_LIGNE, " ");
   }
 
-  // Les pages des occurrences, dans l'ordre du livre ; le chapitre quand le livre n'a pas de pages.
+  /* Les pages des occurrences, dans l'ordre du livre ; le chapitre quand le livre n'a pas de pages.
+   * Rend [pages, chapitres] : « chapitres » reprend ceux des endroits qui sont des titres de
+   * chapitre. Un titre et un repère de page peuvent s'écrire de la même façon (« 3 », « IV ») :
+   * la note ne les distinguerait pas à leur seule écriture. */
   function pagesDe(occurrences, document) {
-    let pages = [];
+    // « dejaDites » évite de relire toute la liste à chaque occurrence d'un mot très fréquent.
+    let pages = [], chapitres = [], dejaDites = new Set();
     for (let occurrence of occurrences) {
       let bloc = document.blocs[occurrence.bloc];
       let page = pageA(bloc, occurrence.debut);
-      let lieu = page !== null && page !== undefined ? String(page) : bloc.chapitre;
-      if (lieu && !pages.includes(lieu)) pages.push(lieu);
+      let estUnePage = page !== null && page !== undefined;
+      let lieu = estUnePage ? String(page) : bloc.chapitre;
+      if (lieu && !dejaDites.has(lieu)) {
+        dejaDites.add(lieu);
+        pages.push(lieu);
+        if (!estUnePage) chapitres.push(lieu);
+      }
     }
-    return pages;
+    return [pages, chapitres];
   }
 
+  // Le rang d'un motif d'écart dans l'ordre où la note les présente ; un motif inconnu passe en dernier.
   function rangDuMotif(motif) {
     let rang = Classement.ORDRE_DES_MOTIFS.findIndex(debut => motif.startsWith(debut));
     return rang < 0 ? Classement.ORDRE_DES_MOTIFS.length : rang;
@@ -388,11 +482,20 @@ var MotsAnalyse = (function () {
 
   /* Analyse un document et rend les mots retenus, les mots écartés et des statistiques.
    * « options » : { lexiques, wiktionnaire (ou null pour s'en passer), seuil, suivi }.
-   * « suivi », s'il est donné, reçoit la part du travail faite, entre 0 et 1. */
+   * « suivi », s'il est donné, reçoit la part du travail faite, entre 0 et 1 : à chaque bloc lu,
+   * puis à chaque mot classé. C'est à lui de ne pas en faire trop de messages (voir travail.js).
+   *
+   * Rend { retenus, ecartes, statistiques, annexes, avertissements, titre, avecWiktionnaire }.
+   * Une ligne de « retenus » ou d'« ecartes » : { lemme (le mot comme il s'affiche), formes,
+   * categorie, score, occurrences (leur nombre), pages, phrase, mentions, definition, source,
+   * motif, correction, base, chapitres } ; « motif », « correction » et « base » expliquent un
+   * écart, « chapitres » dit lesquelles des « pages » sont des titres de chapitre.
+   * Un mot dont le score atteint le seuil n'est dans aucune des deux listes. */
   function analyserDocument(document, options) {
     let { lexiques, wiktionnaire = null, seuil = SEUIL_PAR_DEFAUT, suivi = null } = options;
-    let [occurrences, listeDesPhrases] = lireLesMots(document, lexiques);
+    let [occurrences, listeDesPhrases] = lireLesMots(document, lexiques, suivi ? part => suivi(0.3 * part) : null);
     if (suivi) suivi(0.3);
+    // Les mots distincts du livre, et ceux qu'il écrit au moins une fois sans majuscule.
     let cles = new Set(), enMinuscules = new Set();
     for (let occurrence of occurrences) {
       cles.add(occurrence.cle);
@@ -463,6 +566,7 @@ var MotsAnalyse = (function () {
       });
     }
 
+    // Le résultat, et les comptes que la note résume.
     let resultat = {
       retenus: [], ecartes: [], statistiques: {}, annexes: [...document.annexes],
       avertissements: [...document.avertissements], titre: document.titre, avecWiktionnaire: Boolean(wiktionnaire),
@@ -478,17 +582,20 @@ var MotsAnalyse = (function () {
       else if ([...famille.formes.keys()].some(forme => nombreDeLettres(forme) >= 3)) statistiques.lemmes++;
     }
 
+    // Le classement, famille par famille.
     let faites = 0;
     for (let famille of familles.values()) {
-      if (suivi && ++faites % 2000 === 0) suivi(0.5 + 0.5 * faites / familles.size);
+      if (suivi) suivi(0.5 + 0.5 * faites++ / familles.size);
       let lemme = famille.lemme;
       let formesDeLaFamille = [...famille.formes.keys()];
+      // Le score de la famille est celui de sa forme la plus courante.
       let score = Math.max(...formesDeLaFamille.map(forme => calculerScore(lemme, forme, lexiques)));
       let atteste = formesDeLaFamille.some(forme => lexiques.estAtteste(forme)) || lexiques.estAtteste(lemme);
       let motif = "", correction = "", base = "", categorie = Classement.ECARTE;
       let fiche = null;
       // Un affixe cité seul (« les mots en -iste ») n'est pas un mot, quel que soit son score.
       let fragment = !famille.nomPropre && !atteste && lexiques.estUnAffixe(lemme);
+      // Un mot courant n'est ni retenu ni écarté.
       if (score >= seuil && !fragment) continue;
       // Un nombre en toutes lettres n'est pas du vocabulaire.
       if (lexiques.estUnNombre(lemme)) continue;
@@ -558,6 +665,7 @@ var MotsAnalyse = (function () {
         }
       }
 
+      // Les formes à montrer, de la plus fréquente à la moins fréquente, et le mot qui les représente.
       let formes, affiche;
       if (famille.nomPropre) {
         // Un nom propre s'affiche comme le livre l'écrit.
@@ -576,11 +684,13 @@ var MotsAnalyse = (function () {
         // Le lemme s'affiche dans la graphie du livre : « œ », apostrophe courbe.
         affiche = avecLigatures(lemme, formes).replace(/'/g, "’");
       }
+      // « chapitres » ne sert qu'à la note (voir lieu, dans note.js) : l'outil Python ne l'a pas.
+      let [pages, chapitres] = pagesDe(famille.occurrences, document);
       let ligne = {
         lemme: affiche, formes, categorie, score: arrondir(score),
-        occurrences: famille.occurrences.length, pages: pagesDe(famille.occurrences, document),
+        occurrences: famille.occurrences.length, pages,
         phrase: phraseDe(famille.occurrences[0], document, listeDesPhrases),
-        mentions: "", definition: "", source: "", motif, correction, base,
+        mentions: "", definition: "", source: "", motif, correction, base, chapitres,
       };
       // Chaque mot retenu a une définition, ou la mention « non trouvé ».
       if (categorie !== Classement.ECARTE && wiktionnaire) {
@@ -596,6 +706,8 @@ var MotsAnalyse = (function () {
       (categorie === Classement.ECARTE ? resultat.ecartes : resultat.retenus).push(ligne);
     }
 
+    // Les mots retenus : par catégorie, puis du plus rare au plus courant, puis dans l'ordre des
+    // caractères. Les mots écartés : par motif, de la même façon.
     resultat.retenus.sort((un, autre) => comparer(
       [Classement.ORDRE_DES_CATEGORIES.indexOf(un.categorie), un.score, un.lemme],
       [Classement.ORDRE_DES_CATEGORIES.indexOf(autre.categorie), autre.score, autre.lemme]));
@@ -610,4 +722,5 @@ var MotsAnalyse = (function () {
   return { analyserDocument, phrases, lireLesMots, lemmesDesFormes, pageA, enItalique, estChiffreRomain, LONGUEUR_DE_PHRASE };
 })();
 
+// Sous Node (les tests), le fichier se charge avec require ; dans le fil de travail, la globale suffit.
 if (typeof module !== "undefined") module.exports = MotsAnalyse;

@@ -6,11 +6,19 @@
  *
  * Motifs d'écart : nom propre, mot étranger, coquille probable, et trois motifs ajoutés
  * pour que la liste reste courte et utile à qui veut apprendre des mots : dérivé
- * transparent d'un mot courant, graphie expressive, fragment de mot. */
+ * transparent d'un mot courant, graphie expressive, fragment de mot.
+ *
+ * Ce fichier donne les noms des catégories et des motifs, les réglages du classement, et trois
+ * règles : nom propre, passage étranger, coquille. C'est analyse.js qui les applique, mot par
+ * mot, avec les règles de formation.js ; note.js reprend les noms pour rédiger la note. */
 var MotsClassement = (function () {
+  // Sous Node (les tests), les autres fichiers du moteur se chargent avec require ; dans le fil de
+  // travail, ce sont des globales que importScripts a déjà posées.
   const Score = typeof require === "function" && typeof module !== "undefined" ? require("./score.js") : MotsScore;
   const { calculerScore } = Score;
 
+  // Les catégories. Ces textes sont aussi ceux de l'outil Python et des fiches du Wiktionnaire
+  // (wiktionnaire.js). « attesté » ne sert que pour une analyse faite sans le Wiktionnaire.
   const ERUDIT = "érudit";
   const RARE = "rare";
   const SPECIALISE = "spécialisé ou récent";
@@ -21,6 +29,7 @@ var MotsClassement = (function () {
   // Ordre de tri des catégories dans la liste.
   const ORDRE_DES_CATEGORIES = [ERUDIT, RARE, SPECIALISE, ATTESTE, NON_ATTESTE, COMPOSE, ECARTE];
 
+  // Les motifs d'écart, tels que la note les écrit, et l'ordre où elle les présente.
   const MOTIF_NOM_PROPRE = "nom propre";
   const MOTIF_NOM_PROPRE_PROBABLE = "nom propre probable (vu seulement en début de phrase)";
   const MOTIF_ETRANGER = "mot étranger";
@@ -49,13 +58,16 @@ var MotsClassement = (function () {
   const BLOC_COURT = 8;
   // Mot cité seul entre guillemets ou parenthèses : nombre de mots au plus dans la citation.
   const MOTS_D_UNE_CITATION_COURTE = 3;
+  // Les lettres essayées pour retrouver la lettre qui manque à une coquille.
   const LETTRES = [..."abcdefghijklmnopqrstuvwxyzàâäçéèêëîïôöùûüÿœæ"];
 
   /* Nom commun, nom propre ou nom propre probable, d'après les majuscules.
    *
    * Règle : nom propre si le mot porte une majuscule hors début de phrase et n'est jamais vu
    * en minuscules dans le livre. En cas de doute (mot vu seulement en début de phrase ou en
-   * titre), les lexiques tranchent. Rend null pour un nom commun, sinon le motif d'écart. */
+   * titre), les lexiques tranchent. Rend null pour un nom commun, sinon le motif d'écart.
+   * « genres » : pour une famille de mots, le nombre de ses occurrences par façon d'être écrites
+   * (MINUSCULE, MAJUSCULE, DEBUT, TITRE) ; « formes » : ses formes, en minuscules. */
   function nature(genres, formes, lexiques) {
     if (genres[MINUSCULE]) return null;
     if (genres[MAJUSCULE]) return MOTIF_NOM_PROPRE;
@@ -73,7 +85,8 @@ var MotsClassement = (function () {
   }
 
   /* Les langues étrangères pour lesquelles ce voisin plaide : il est inconnu du français,
-   * ce n'est pas un nom propre, et un lexique étranger le connaît. */
+   * ce n'est pas un nom propre, et un lexique étranger le connaît. Rend { langue: fréquence },
+   * vide s'il ne plaide pour aucune. « estNomPropre » : une fonction qui le dit d'une occurrence. */
   function preuveDe(voisin, estNomPropre, lexiques) {
     if (estNomPropre(voisin) || lexiques.estAtteste(voisin.cle)) return {};
     return lexiques.languesEtrangeres(voisin.cle);
@@ -100,6 +113,7 @@ var MotsClassement = (function () {
     let voisins = [...avant, ...apres];
     let preuves = voisins.map(voisin => preuveDe(voisin, estNomPropre, lexiques)).filter(preuve => Object.keys(preuve).length);
     if (preuves.length < (occurrence.italique ? 1 : 2)) return false;
+    // Chaque langue reçoit la somme des fréquences des voisins qui plaident pour elle.
     let forces = new Map();
     for (let preuve of preuves) {
       for (let [langue, force] of Object.entries(preuve)) forces.set(langue, (forces.get(langue) || 0) + force);
@@ -109,6 +123,7 @@ var MotsClassement = (function () {
     for (let langue of [...forces.keys()].sort()) {
       if (dominante === null || forces.get(langue) > forces.get(dominante)) dominante = langue;
     }
+    // Les voisins qui plaident pour le français, face à cette langue.
     let francais = 0;
     for (let voisin of voisins) {
       if (!estNomPropre(voisin) && lexiques.estAtteste(voisin.cle) && lexiques.plutotFrancais(voisin.cle, dominante)) francais++;
@@ -121,9 +136,14 @@ var MotsClassement = (function () {
    * Trois fautes de frappe sont reconnues : une lettre manquante, une lettre doublée à tort,
    * deux lettres voisines interverties. Une lettre remplacée par une autre n'en fait pas
    * partie : un mot rare authentique est souvent à une lettre d'un mot courant (« malacie »
-   * et « maladie »), et le prendre pour une coquille le ferait disparaître de la liste. */
+   * et « maladie »), et le prendre pour une coquille le ferait disparaître de la liste.
+   * La correction doit être un mot courant : attesté, et de score au moins égal à « seuil ». */
   function correctionProbable(mot, lexiques, seuil) {
     let lettres = [...mot];
+    // Une correction a une lettre de plus ou de moins que le mot, et doit être attestée : au-delà de
+    // la longueur du plus long mot des lexiques, il n'y en a pas. Les chercher tout de même pour une
+    // suite de mille lettres ferait essayer, et garder en mémoire, cinquante mille mots de mille lettres.
+    if (lettres.length > lexiques.longueurMaximale + 1) return null;
     let candidats = new Set();
     // Lettre manquante : on la remet.
     for (let rang = 0; rang <= lettres.length; rang++) {
@@ -139,6 +159,8 @@ var MotsClassement = (function () {
     }
     candidats.delete(mot);
     let meilleur = null, meilleureFrequence = 0;
+    // Entre deux corrections possibles, la plus fréquente ; à fréquence égale, la première dans
+    // l'ordre alphabétique.
     for (let candidat of [...candidats].sort()) {
       let frequence = lexiques.frequenceDeLaForme(candidat);
       if (frequence <= meilleureFrequence) continue;
@@ -160,4 +182,5 @@ var MotsClassement = (function () {
   };
 })();
 
+// Sous Node (les tests), le fichier se charge avec require ; dans le fil de travail, la globale suffit.
 if (typeof module !== "undefined") module.exports = MotsClassement;

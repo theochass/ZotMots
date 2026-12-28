@@ -24,6 +24,10 @@ Fichiers écrits :
 
 Aucun appel réseau : tout est lu dans les paquets installés et dans data/ de l'outil.
 """
+# Ce script n'est pas lancé par l'extension, et les tests ne s'en servent pas : il sert une fois,
+# à fabriquer donnees/. Chaque fichier qu'il écrit est lu par un fichier de moteur/ : les tables
+# .mrt par tables.js, lexique.tsv par lexiques.js, entites.json par html.js. Un changement de
+# format ici doit donc être fait aussi là-bas.
 import argparse
 import datetime
 import html.entities
@@ -36,6 +40,7 @@ import sys
 import time
 from pathlib import Path
 
+# Le dossier du dépôt, et celui où les données sont écrites.
 RACINE = Path(__file__).resolve().parents[1]
 DOSSIER = RACINE / "donnees"
 
@@ -45,16 +50,21 @@ ELISIONS_HUNSPELL = {"L'", "D'", "Q'", "Q*", "Qj", "Si", "n'", "q'", "d'", "j'",
 # Un mot que l'analyse peut chercher : des lettres, avec des apostrophes ou des traits d'union à l'intérieur.
 MOT = re.compile(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*")
 
+# Les langues étrangères gardées, dans l'ordre des bits écrits par ecrire_langues ; le même ordre
+# est supposé par moteur/lexiques.js.
 LANGUES_SIMPLEMMA = ("la", "it", "en", "es", "de")
 LANGUES_WORDFREQ = ("fr", "en", "it", "es", "de")
 
 
+# Écrit un message tout de suite : certaines étapes durent plusieurs minutes.
 def dire(message):
     print(message, flush=True)
 
 
 # ---- Table triée à préfixes communs ----
 
+# Un entier à taille variable : 7 bits par octet, des bits de poids faible aux bits de poids fort,
+# le bit de poids fort d'un octet annonçant une suite.
 def varint(nombre):
     octets = bytearray()
     while True:
@@ -139,6 +149,10 @@ def ecrire_lexique(lex, chemin):
 
 # ---- Hunspell ----
 
+# Lit le fichier d'affixes du dictionnaire Hunspell. Rend les groupes de règles par drapeau :
+# { type (PFX ou SFX), croise (un préfixe et un suffixe peuvent-ils se combiner ?), regles },
+# une règle étant (ce qu'elle retire, ce qu'elle ajoute, ses drapeaux de suite, sa condition) ;
+# et les drapeaux spéciaux NEEDAFFIX et FORBIDDENWORD.
 def lire_aff(chemin):
     groupes, speciaux = {}, {}
     for ligne in open(chemin, encoding="utf-8"):
@@ -149,9 +163,12 @@ def lire_aff(chemin):
             speciaux[parties[0]] = parties[1]
         if parties[0] not in ("PFX", "SFX"):
             continue
+        # L'en-tête d'un groupe : type, drapeau, Y ou N, nombre de règles.
         if len(parties) == 4 and parties[2] in ("Y", "N") and parties[3].isdigit():
             groupes[parties[1]] = {"type": parties[0], "croise": parties[2] == "Y", "regles": []}
             continue
+        # Une règle : type, drapeau, ce qu'on retire (0 : rien), ce qu'on ajoute (0 : rien) avec
+        # d'éventuels drapeaux de suite après une barre, puis la condition. Un drapeau fait deux caractères.
         retirer = "" if parties[2] == "0" else parties[2]
         ajouter, _, suite = parties[3].partition("/")
         ajouter = "" if ajouter == "0" else ajouter
@@ -162,6 +179,7 @@ def lire_aff(chemin):
     return groupes, speciaux
 
 
+# La forme que donne une règle de suffixe appliquée à ce mot, ou None si elle ne s'applique pas.
 def _suffixer(mot, regle):
     retirer, ajouter, _, motif = regle
     if (retirer and not mot.endswith(retirer)) or not motif.search(mot):
@@ -169,6 +187,7 @@ def _suffixer(mot, regle):
     return mot[:len(mot) - len(retirer)] + ajouter
 
 
+# De même pour une règle de préfixe.
 def _prefixer(mot, regle):
     retirer, ajouter, _, motif = regle
     if (retirer and not mot.startswith(retirer)) or not motif.search(mot):
@@ -188,6 +207,7 @@ def developper_hunspell(dossier):
             continue
         drapeaux = reste.split()[0] if reste else ""
         drapeaux = [drapeaux[rang:rang + 2] for rang in range(0, len(drapeaux), 2)]
+        # Un mot interdit n'entre pas ; un mot qui exige un affixe n'existe pas seul.
         if speciaux.get("FORBIDDENWORD") in drapeaux:
             continue
         if speciaux.get("NEEDAFFIX") not in drapeaux:
@@ -207,6 +227,8 @@ def developper_hunspell(dossier):
                 if not prefixee:
                     continue
                 formes.add(prefixee)
+                # Préfixe et suffixe ensemble, quand les deux groupes se croisent ; puis les suffixes que
+                # le préfixe appelle lui-même.
                 if groupes[drapeau]["croise"]:
                     formes.update(filter(None, (_prefixer(forme, regle) for forme, croise in suffixees if croise)))
                 for suite in regle[2]:
@@ -243,12 +265,14 @@ def ecrire_hunspell(lex, dossier, chemin, vocabulaire):
 
 # ---- simplemma ----
 
+# Le dictionnaire de simplemma pour une langue : forme -> lemme.
 def dictionnaire_simplemma(langue):
     from simplemma.strategies.dictionaries.dictionary_factory import DEFAULT_DICTIONARY_FACTORY
 
     return DEFAULT_DICTIONARY_FACTORY.get_dictionary(langue)
 
 
+# Le mot avec des apostrophes droites.
 def droit(mot):
     return mot.replace("’", "'").replace("ʼ", "'")
 
@@ -301,6 +325,7 @@ def ecrire_langues(chemin):
         for mot, frequence in dictionnaire.items():
             import math
 
+            # wordfreq donne une fréquence entre 0 et 1 ; l'échelle Zipf en est le logarithme, plus 9.
             centizipf = round((math.log10(frequence) + 9) * 100)
             frequences.setdefault(mot, {})[rang] = centizipf
         dire(f"    wordfreq {langue} : {len(dictionnaire)} mots")
@@ -317,6 +342,8 @@ def ecrire_langues(chemin):
 
 # ---- Wiktionnaire ----
 
+# La catégorie d'une fiche s'écrit d'une lettre. Les champs d'une fiche et les fiches d'une même
+# clé sont séparés par deux caractères de commande : moteur/wiktionnaire.js lit les mêmes.
 CODES_DES_CLASSES = {"érudit": "e", "rare": "r", "spécialisé ou récent": "s"}
 SEPARATEUR, ENTRE_FICHES = "\x1f", "\x1e"
 
@@ -326,6 +353,8 @@ def ecrire_wiktionnaire(wiktionnaire, chemin_de_la_base, chemin_des_fiches, chem
     définition). bases.mrt : clé d'une forme fléchie sans page à elle -> les mots dont elle est la forme."""
     from mots_rares.wiktionnaire import cle_de_recherche
 
+    # La base est ouverte en lecture seule. Les titres des pages sont rangés par clé de recherche,
+    # dans l'ordre de la base : plusieurs pages peuvent avoir la même clé.
     connexion = sqlite3.connect(f"{Path(chemin_de_la_base).resolve().as_uri()}?mode=ro", uri=True)
     titres = {}
     for cle, mot in connexion.execute("SELECT cle, mot FROM entrees ORDER BY rowid"):
@@ -333,6 +362,7 @@ def ecrire_wiktionnaire(wiktionnaire, chemin_de_la_base, chemin_des_fiches, chem
         if mot not in liste:
             liste.append(mot)
 
+    # Les champs d'une fiche, dans l'ordre où moteur/wiktionnaire.js les lit ; None sans fiche.
     def enregistrement(titre):
         fiche = wiktionnaire._fiche_du_mot(titre)
         if fiche is None:
@@ -364,6 +394,7 @@ def ecrire_wiktionnaire(wiktionnaire, chemin_de_la_base, chemin_des_fiches, chem
             "bases": len(bases)}
 
 
+# Tous les mots de la base du Wiktionnaire : titres de pages et formes fléchies.
 def vocabulaire_du_wiktionnaire(chemin_de_la_base):
     connexion = sqlite3.connect(f"{Path(chemin_de_la_base).resolve().as_uri()}?mode=ro", uri=True)
     mots = {mot for (mot,) in connexion.execute("SELECT DISTINCT mot FROM entrees")}
@@ -390,6 +421,7 @@ def ecrire_entites(chemin):
 
 # ---- Tout ensemble ----
 
+# La version installée d'un paquet Python, ou une chaîne vide.
 def version(paquet):
     try:
         return importlib.metadata.version(paquet)
@@ -397,6 +429,8 @@ def version(paquet):
         return ""
 
 
+# Fabrique les fichiers de donnees/ l'un après l'autre, puis sources.json, qui dit d'où vient
+# chacun. Les étapes nommées par --sans sont sautées : leurs fichiers restent ceux d'avant.
 def main():
     arguments = argparse.ArgumentParser(description="Fabrique les lexiques réduits de l'extension.")
     arguments.add_argument("--projet", default=str(RACINE.parent / "MotsRares"), help="dossier de l'outil Python Mots rares")
@@ -406,6 +440,8 @@ def main():
     sauter = set(filter(None, options.sans.split(",")))
     if not (projet / "mots_rares").is_dir():
         sys.exit(f"Outil Python introuvable dans {projet} : indiquer son dossier avec --projet.")
+    # Le code de l'outil Python est chargé depuis son dossier : ce sont ses propres réponses qui
+    # sont écrites, pour que l'extension donne les mêmes.
     sys.path.insert(0, str(projet))
     from mots_rares.lexiques import Lexiques
     from mots_rares.wiktionnaire import CHEMIN_DE_LA_BASE, Wiktionnaire
@@ -449,6 +485,7 @@ def main():
     dire("Entités HTML…")
     comptes["entites"] = ecrire_entites(DOSSIER / "entites.json")
 
+    # Les comptes d'une étape sautée sont repris du fichier précédent.
     ancien = {}
     if (DOSSIER / "sources.json").exists():
         ancien = json.loads((DOSSIER / "sources.json").read_text(encoding="utf-8")).get("comptes", {})

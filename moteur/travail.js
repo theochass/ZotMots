@@ -4,8 +4,14 @@
  * resterait figé le temps de l'analyse.
  *
  * Reçoit { numero, genre, octets ou texte, seuil, infos } ; répond par des messages
- * { type: "suivi" }, puis un seul { type: "resultat" } ou { type: "erreur" }. */
+ * { type: "suivi" }, puis un seul { type: "resultat" } ou { type: "erreur" }.
+ *
+ * Ce fil est lancé par zotmots.js, qui lui envoie une demande par livre. Il ne voit ni Zotero ni
+ * la bibliothèque : un ePub lui arrive en octets, un PDF sous la forme du texte que Zotero en a
+ * tiré. Les autres fichiers de ce dossier forment le moteur, que les tests chargent aussi sous Node. */
 /* global importScripts, postMessage, MotsLexiques, MotsWiktionnaire, MotsAnalyse, MotsEpub, MotsZip, MotsPdf, MotsNote */
+// L'ordre compte : chaque fichier se sert, dès son chargement, des globales (MotsOutils,
+// MotsTables…) que les précédents ont posées.
 importScripts("outils.js", "tables.js", "lexiques.js", "decoupage.js", "score.js", "classement.js", "formation.js",
   "wiktionnaire.js", "analyse.js", "html.js", "xml.js", "zip.js", "epub.js", "pdf.js", "note.js");
 
@@ -14,8 +20,17 @@ importScripts("outils.js", "tables.js", "lexiques.js", "decoupage.js", "score.js
 const FICHIERS = [["lexique.tsv", 4], ["hunspell.mrt", 4], ["lemmes.mrt", 1], ["langues.mrt", 37], ["fiches.mrt", 35],
   ["bases.mrt", 25], ["entites.json", 1]];
 
+// Les lexiques une fois chargés ; ils servent à toutes les demandes que reçoit ce fil.
 let donnees = null;
 
+// Délai minimal, en millisecondes, entre deux messages d'avancement d'une même étape. Le moteur donne
+// de ses nouvelles à chaque fichier, à chaque paragraphe, à chaque mot : Zotero, qui arrête un fil
+// resté muet plus de deux minutes (voir zotmots.js), n'a pas besoin d'en recevoir plus de cinq par seconde.
+const RYTHME = 200;
+
+/* Les octets d'un fichier de donnees/, lu dans le paquet de l'extension. La lecture est
+ * synchrone, ce qui est permis dans un fil de travail. Elle ne sort pas de l'ordinateur :
+ * l'adresse, relative à celle de ce script, est une adresse chrome:// de l'extension. */
 function lireUnFichier(nom) {
   let demande = new XMLHttpRequest();
   demande.open("GET", "../donnees/" + nom, false);
@@ -25,7 +40,9 @@ function lireUnFichier(nom) {
   return new Uint8Array(demande.response);
 }
 
-/* Les lexiques et le Wiktionnaire, lus une fois par fil de travail. */
+/* Les lexiques et le Wiktionnaire, lus une fois par fil de travail : { lexiques, wiktionnaire,
+ * entites }. « suivi » reçoit la part du chargement faite, de 0 à 1 : la lecture des fichiers en
+ * fait les neuf dixièmes, la préparation des lexiques le reste. */
 function chargerLesDonnees(suivi) {
   if (donnees) return donnees;
   let total = FICHIERS.reduce((somme, [, poids]) => somme + poids, 0);
@@ -47,19 +64,43 @@ function chargerLesDonnees(suivi) {
   return donnees;
 }
 
+/* Une demande de zotmots.js : charger les données, lire le livre, l'analyser, rédiger les notes.
+ * Tout est fait d'une traite : ce fil ne traite qu'une demande à la fois, et seul son arrêt
+ * (terminate, côté Zotero) peut interrompre une analyse. */
 onmessage = evenement => {
   let demande = evenement.data;
-  let suivi = (etape, part) => postMessage({ type: "suivi", numero: demande.numero, etape, part });
+  // Dit où en est le travail. Le début et la fin d'une étape sont toujours dits ; entre les deux, un
+  // message qui en suit un autre de trop près n'est pas envoyé.
+  let derniereEtape = null, dernierEnvoi = 0;
+  let suivi = (etape, part) => {
+    let maintenant = Date.now();
+    if (etape === derniereEtape && part > 0 && part < 1 && maintenant - dernierEnvoi < RYTHME) return;
+    derniereEtape = etape;
+    dernierEnvoi = maintenant;
+    postMessage({ type: "suivi", numero: demande.numero, etape, part });
+  };
   try {
     suivi("preparation", 0);
     let { lexiques, wiktionnaire, entites } = chargerLesDonnees(part => suivi("preparation", part));
     suivi("analyse", 0);
-    let document = demande.genre === "epub"
-      ? MotsEpub.extraireEpub(new Uint8Array(demande.octets), entites)
-      : MotsPdf.lireLeTexte(demande.texte, lexiques, { premierePage: demande.premierePage || 1, pages: demande.pages ?? null, wiktionnaire });
+    // Le livre devient un « document » : des blocs de texte avec leurs pages (voir analyse.js). Sa
+    // lecture fait le premier cinquième de l'étape.
+    let pendantLaLecture = part => suivi("analyse", 0.2 * part);
+    let document;
+    if (demande.genre === "epub") document = MotsEpub.extraireEpub(new Uint8Array(demande.octets), entites, pendantLaLecture);
+    else {
+      document = MotsPdf.lireLeTexte(demande.texte, lexiques, { premierePage: demande.premierePage || 1, pages: demande.pages ?? null,
+        wiktionnaire, suivi: pendantLaLecture });
+      // Zotero n'a pas pu compter toutes les pages vides du début (voir texteDuPdf, dans zotmots.js).
+      if (demande.debutIncertain) {
+        document.avertissements.push(`Ce PDF commence par plus de ${demande.debutIncertain} pages sans texte, qui n'ont pas toutes été `
+          + "comptées : les pages indiquées peuvent être décalées.");
+      }
+    }
     suivi("analyse", 0.2);
     let resultat = MotsAnalyse.analyserDocument(document, { lexiques, wiktionnaire, seuil: demande.seuil,
       suivi: part => suivi("analyse", 0.2 + 0.8 * part) });
+    // La réponse porte les notes déjà rédigées en HTML, et les comptes que montre la fenêtre de progression.
     postMessage({
       type: "resultat", numero: demande.numero,
       notes: MotsNote.rediger(resultat, { ...demande.infos, seuil: demande.seuil }),
@@ -71,5 +112,11 @@ onmessage = evenement => {
     // Une erreur du lecteur d'ePub ou de PDF dit en français ce qui ne va pas dans le fichier.
     let attendue = erreur instanceof MotsEpub.ErreurEpub || erreur instanceof MotsZip.ErreurZip || erreur instanceof MotsPdf.ErreurPdf;
     postMessage({ type: "erreur", numero: demande.numero, attendue, message: String(erreur?.message ?? erreur), pile: String(erreur?.stack ?? "") });
+  }
+  finally {
+    // Ce que les lexiques ont retenu pour ce livre ne servira pas au suivant : d'un livre à l'autre
+    // d'une même suite d'extractions, la mémoire ne grandit pas.
+    donnees?.lexiques.oublier();
+    donnees?.wiktionnaire.oublier();
   }
 };
