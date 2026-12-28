@@ -21,6 +21,8 @@ Il faut Zotero 10. L'extension a été essayée avec Zotero 10.0.11 sous macOS.
 
 Zotero propose ensuite les nouvelles versions de lui-même.
 
+**Pour installer une nouvelle version à la main**, installez le nouveau fichier par-dessus l'ancien, sans cliquer « Remove » avant. Dans Zotero 10.0.11, retirer une extension puis l'installer de nouveau dans la même fenêtre des extensions la fait disparaître au redémarrage suivant : le retrait reste en attente, et Zotero l'applique à la version qui vient d'être installée. Après un « Remove », cliquez « Undo » ou fermez la fenêtre des extensions avant d'installer.
+
 ## Utilisation
 
 1. Dans la bibliothèque, sélectionnez un livre qui a un fichier ePub ou PDF. Le fichier lui-même convient aussi, ainsi que plusieurs documents à la fois.
