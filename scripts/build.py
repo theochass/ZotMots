@@ -59,7 +59,7 @@ DONNEES = (
     "donnees/sources.json",
 )
 # La page où les paquets sont publiés ; le manifeste doit y renvoyer pour les mises à jour.
-PUBLICATIONS = "https://github.com/theochass/ZotMots/releases"
+PUBLICATIONS = "https://github.com/theogonie/ZotMots/releases"
 
 
 # Ajoute un fichier au paquet, sous ce nom. La date et les droits sont fixes : le paquet ne

@@ -16,7 +16,7 @@ L'extension est la suite de l'outil Python « Mots rares », dont elle refait l'
 
 Il faut Zotero 10 ou Zotero 11. L'extension a été essayée avec Zotero 10.0.11 et Zotero 11.0 sous macOS.
 
-1. Téléchargez le fichier `ZotMots-0.1.0.xpi` depuis la page [Releases](https://github.com/theochass/ZotMots/releases) du dépôt. Il pèse environ 33 Mo, à cause des lexiques.
+1. Téléchargez le fichier `.xpi` de la dernière version depuis la page [Releases](https://github.com/theogonie/ZotMots/releases) du dépôt. Il pèse environ 33 Mo, à cause des lexiques.
 2. Dans Zotero : Outils → Extensions, roue dentée, « Install Plugin From File… », puis choisissez le fichier.
 
 Zotero propose ensuite les nouvelles versions de lui-même.
@@ -153,8 +153,8 @@ Les notes recopient des définitions du Wiktionnaire (CC BY-SA 4.0). Chaque mot 
 Le dossier `donnees/` (100 Mo) n'est pas dans Git. Le plus simple est de le reprendre du paquet publié :
 
 ```sh
-unzip ZotMots-0.1.0.xpi 'donnees/*'                  # dans le dossier du dépôt
-python3 scripts/build.py                             # écrit dist/ZotMots-0.1.0.xpi
+unzip ZotMots-0.1.2.xpi 'donnees/*'                  # dans le dossier du dépôt
+python3 scripts/build.py                             # écrit dist/ZotMots-0.1.2.xpi
 ```
 
 `scripts/donnees.py` le fabrique à partir de l'outil Python « Mots rares », de ses lexiques et de sa base du Wiktionnaire. Cet outil n'est pas publié : le script est là pour montrer exactement comment les données sont réduites.
